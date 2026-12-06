@@ -1,0 +1,711 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#0f766e" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="傷口測量尺" />
+  <meta name="description" content="居家傷口照護用：相機即時刻度尺、長寬面積測量、日期時間浮水印報告圖" />
+  <!-- LINE 分享時顯示的預覽卡片 -->
+  <meta property="og:title" content="傷口測量相機 (0-20cm)" />
+  <meta property="og:description" content="開啟相機即可量傷口長寬、自動壓上日期時間，可加到手機桌面使用" />
+  <meta property="og:image" content="icons/icon-512.png" />
+  <title>傷口測量相機 (0-20cm)</title>
+  <link rel="manifest" href="manifest.json" />
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png" />
+  <link rel="icon" type="image/png" href="icons/favicon.png" />
+  <script>
+    // 在 LINE 內建瀏覽器開啟時，自動改用手機的 Safari / Chrome（LINE 內無法開相機、無法加到桌面）
+    (function () {
+      if (/\bLine\//i.test(navigator.userAgent) && !/openExternalBrowser=1/.test(location.search)) {
+        const sep = location.search ? '&' : '?';
+        location.replace(location.href.split('#')[0] + sep + 'openExternalBrowser=1');
+      }
+    })();
+  </script>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; user-select: none; -webkit-user-select: none; }
+    html, body { width: 100vw; height: 100dvh; overflow: hidden; background: #000;
+      font-family: -apple-system, BlinkMacSystemFont, "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", sans-serif; color: #f8fafc; }
+    #app { position: fixed; inset: 0; overflow: hidden; background: #000; }
+    #video, #photo-canvas, #ruler-canvas, #measure-canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+    #video { object-fit: cover; z-index: 1; }
+    #photo-canvas { z-index: 2; display: none; }
+    #ruler-canvas { z-index: 3; pointer-events: none; }
+    #measure-canvas { z-index: 4; touch-action: none; }
+
+    .top-bar { position: absolute; top: 0; left: 0; right: 0; z-index: 10;
+      padding: calc(env(safe-area-inset-top, 8px) + 8px) 10px 8px; display: flex; align-items: center; justify-content: space-between; gap: 5px;
+      background: linear-gradient(to bottom, rgba(15,23,42,.82), rgba(15,23,42,0)); pointer-events: none; }
+    .top-bar > * { pointer-events: auto; }
+    .pill-btn { background: rgba(15,23,42,.78); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
+      border: 1px solid rgba(255,255,255,.22); color: #f8fafc; font-size: 13px; font-weight: 600; padding: 7px 10px;
+      border-radius: 999px; display: inline-flex; align-items: center; gap: 4px; cursor: pointer; white-space: nowrap; font-family: inherit; }
+    .pill-btn:active { transform: scale(.96); }
+    .pill-btn.active { background: #0d9488; border-color: #5eead4; color: #fff; }
+    .pill-btn.small { font-size: 12px; padding: 6px 10px; }
+    .pill-btn.line { background: #06c755; border-color: #7ee2a8; }
+
+    /* 日期時間 + 測量數據膠囊 */
+    .readout-badge { position: absolute; top: calc(env(safe-area-inset-top, 8px) + 52px); left: 10px; z-index: 10;
+      background: rgba(15,23,42,.82); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
+      border: 1px solid rgba(94,234,212,.45); border-radius: 12px; padding: 8px 12px; font-size: 13px; line-height: 1.5; pointer-events: none; max-width: calc(100vw - 86px); }
+    .readout-badge strong { color: #5eead4; font-size: 15px; }
+    #clock { font-size: 16px; font-weight: 800; color: #fff; letter-spacing: .3px; font-variant-numeric: tabular-nums; }
+    #clock-label { font-size: 11px; color: #fde047; font-weight: 700; }
+
+    .bottom-panel { position: absolute; bottom: 0; left: 0; right: 0; z-index: 10;
+      padding: 10px 12px calc(env(safe-area-inset-bottom, 12px) + 12px);
+      background: linear-gradient(to top, rgba(15,23,42,.94) 70%, rgba(15,23,42,0)); display: flex; flex-direction: column; gap: 9px; }
+    .tool-row { display: flex; justify-content: center; gap: 6px; flex-wrap: wrap; }
+    .slider-row { display: flex; align-items: center; gap: 8px; background: rgba(30,41,59,.78); padding: 6px 12px; border-radius: 999px; border: 1px solid rgba(255,255,255,.14); }
+    .slider-row span { font-size: 12px; white-space: nowrap; color: #cbd5e1; }
+    input[type="range"] { flex: 1; accent-color: #14b8a6; height: 22px; }
+    .action-row { display: flex; align-items: center; justify-content: space-around; gap: 10px; }
+    .shutter-btn { width: 66px; height: 66px; border-radius: 50%; background: #fff; border: 4px solid #14b8a6;
+      box-shadow: 0 0 0 3px rgba(255,255,255,.35); cursor: pointer; flex-shrink: 0; font-family: inherit; }
+    .shutter-btn:active { transform: scale(.92); }
+    .shutter-btn.retake { background: #f59e0b; border-color: #fef3c7; color: #0f172a; font-size: 13px; font-weight: 800; display: flex; align-items: center; justify-content: center; }
+
+    .drawer { position: absolute; left: 12px; right: 12px; z-index: 20; background: rgba(15,23,42,.95);
+      backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); border: 1px solid rgba(255,255,255,.22); border-radius: 16px;
+      padding: 14px; display: none; flex-direction: column; gap: 10px; box-shadow: 0 12px 32px rgba(0,0,0,.6); }
+    .drawer.open { display: flex; }
+    .drawer-title { font-size: 14px; font-weight: 700; color: #5eead4; display: flex; justify-content: space-between; align-items: center; }
+    .drawer-close { cursor: pointer; padding: 2px 8px; font-size: 16px; }
+    .preset-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+    .preset-btn { background: #1e293b; border: 1px solid #334155; color: #f8fafc; padding: 8px 6px; border-radius: 10px; font-size: 12px; text-align: center; cursor: pointer; font-family: inherit; }
+    .preset-btn.selected { background: #0f766e; border-color: #5eead4; }
+    .note-input { width: 100%; background: #1e293b; border: 1px solid #475569; color: #fff; border-radius: 10px; padding: 9px 10px; font-size: 16px; font-family: inherit; user-select: text; -webkit-user-select: text; }
+    .primary-btn { background: #0d9488; color: #fff; border: none; border-radius: 10px; padding: 11px; font-size: 14px; font-weight: 700; cursor: pointer; text-align: center; font-family: inherit; display: block; }
+    .quick-tags { display: flex; flex-wrap: wrap; gap: 5px; }
+    .tag-chip { background: #334155; color: #e2e8f0; border: none; border-radius: 999px; padding: 5px 10px; font-size: 12px; cursor: pointer; font-family: inherit; }
+
+    #camera-fallback { position: absolute; inset: 0; z-index: 5; display: none; flex-direction: column; align-items: center; justify-content: center;
+      padding: 24px; text-align: center; background: #0f172a; gap: 12px; }
+
+    /* 加到桌面教學 */
+    #install-guide { position: absolute; inset: 0; z-index: 40; background: rgba(2,6,23,.88); display: none; align-items: center; justify-content: center; padding: 22px; }
+    #install-guide.open { display: flex; }
+    .guide-card { background: #0f172a; border: 1px solid #5eead4; border-radius: 18px; padding: 20px 18px; max-width: 360px; width: 100%; line-height: 1.7; font-size: 14px; }
+    .guide-card h3 { color: #5eead4; font-size: 17px; margin-bottom: 8px; display: flex; align-items: center; gap: 10px; }
+    .guide-card h3 img { width: 44px; height: 44px; border-radius: 10px; }
+    .guide-card ol { padding-left: 20px; margin: 6px 0 14px; }
+    .guide-card b { color: #fde047; }
+
+    #toast { position: absolute; left: 50%; top: 45%; transform: translate(-50%, -50%); z-index: 50; background: rgba(13,148,136,.95);
+      color: #fff; padding: 10px 18px; border-radius: 12px; font-size: 14px; font-weight: 700; display: none; text-align: center; }
+  </style>
+</head>
+<body>
+  <div id="app">
+    <video id="video" autoplay playsinline muted></video>
+    <canvas id="photo-canvas"></canvas>
+    <canvas id="ruler-canvas"></canvas>
+    <canvas id="measure-canvas"></canvas>
+
+    <div id="camera-fallback">
+      <div style="font-size: 40px;">📷</div>
+      <div style="font-size: 16px; font-weight: 700;">尚未開啟即時鏡頭</div>
+      <div style="font-size: 13px; color: #94a3b8; max-width: 290px; line-height: 1.6;">
+        請在跳出的視窗按「允許」使用相機。<br>若一直無法開啟，可改用下方按鈕直接拍照或選相簿照片。
+      </div>
+      <button class="primary-btn" style="padding: 10px 18px;" onclick="startCamera()">🔁 再試一次開啟鏡頭</button>
+      <label class="primary-btn" style="padding: 10px 18px;">
+        📷 用手機相機拍一張
+        <input type="file" class="photo-input" accept="image/*" capture="environment" hidden />
+      </label>
+      <label class="primary-btn" style="padding: 10px 18px; background:#334155;">
+        🖼️ 從相簿選照片
+        <input type="file" class="photo-input" accept="image/*" hidden />
+      </label>
+    </div>
+
+    <!-- 頂部懸浮列 -->
+    <div class="top-bar">
+      <button class="pill-btn" id="btn-side">↔️ 尺在右</button>
+      <button class="pill-btn" id="btn-calib">🪙 校正</button>
+      <button class="pill-btn" id="btn-measure">📐 長寬測量</button>
+      <label class="pill-btn">
+        🖼️ 相簿
+        <input type="file" class="photo-input" accept="image/*" hidden />
+      </label>
+    </div>
+
+    <!-- 日期時間 + 測量數據 -->
+    <div class="readout-badge" id="readout-badge">
+      <div id="clock-label">● 即時</div>
+      <div id="clock">----/--/-- --:--:--</div>
+      <div id="measure-text">點「長寬測量」可拖曳標記點</div>
+    </div>
+
+    <!-- 參考物校正抽屜 -->
+    <div class="drawer" id="calib-drawer">
+      <div class="drawer-title">
+        <span>🪙 參考物一鍵校正（消除距離誤差）</span>
+        <span class="drawer-close" onclick="toggleDrawer('calib', false)">✕</span>
+      </div>
+      <div style="font-size:12px;color:#cbd5e1;line-height:1.6;">把硬幣或健保卡放在傷口旁、與傷口同一平面，拖曳橘色 ① ② 兩端對準物體邊緣：</div>
+      <div class="preset-grid">
+        <button class="preset-btn selected" data-cm="2.6">10元硬幣<br>2.6 cm</button>
+        <button class="preset-btn" data-cm="2.8">50元硬幣<br>2.8 cm</button>
+        <button class="preset-btn" data-cm="5.4">健保卡短邊<br>5.4 cm</button>
+      </div>
+      <button class="primary-btn" id="btn-apply-calib">套用此參考物比例尺</button>
+    </div>
+
+    <!-- 臨床紀錄與儲存抽屜 -->
+    <div class="drawer" id="save-drawer">
+      <div class="drawer-title">
+        <span>📋 傷口標註與報告圖輸出</span>
+        <span class="drawer-close" onclick="toggleDrawer('save', false)">✕</span>
+      </div>
+      <div class="quick-tags">
+        <button class="tag-chip" data-tag="薦骨處壓傷">薦骨處壓傷</button>
+        <button class="tag-chip" data-tag="足跟處">足跟處</button>
+        <button class="tag-chip" data-tag="100%紅肉芽">100%紅肉芽</button>
+        <button class="tag-chip" data-tag="黃色腐肉">黃色腐肉</button>
+        <button class="tag-chip" data-tag="滲液少">滲液少</button>
+        <button class="tag-chip" data-tag="滲液中量">滲液中量</button>
+        <button class="tag-chip" data-tag="無異味">無異味</button>
+        <button class="tag-chip" data-tag="周圍皮膚完整">周圍皮膚完整</button>
+      </div>
+      <input type="text" class="note-input" id="clinical-note" placeholder="部位、組織比例或備註（選填）" />
+      <button class="primary-btn" id="btn-download-img">💾 合成刻度尺＋日期時間＋數據，存成圖片</button>
+      <div style="font-size:11px;color:#94a3b8;text-align:center;">iPhone 會跳出分享選單：選「儲存影像」存到相簿，或直接選 LINE 傳出</div>
+    </div>
+
+    <!-- 加到桌面教學 -->
+    <div id="install-guide">
+      <div class="guide-card">
+        <h3><img src="icons/icon-192.png" alt="">加到手機桌面</h3>
+        <div id="guide-ios">
+          <b>iPhone（Safari）</b>
+          <ol>
+            <li>點畫面最下方中間的「分享」按鈕 <b>⬆️</b></li>
+            <li>往下滑，點「<b>加入主畫面</b>」</li>
+            <li>右上角點「<b>新增</b>」，桌面就會出現圖示</li>
+          </ol>
+        </div>
+        <div id="guide-android">
+          <b>Android（Chrome）</b>
+          <ol>
+            <li>點右上角「<b>⋮</b>」選單</li>
+            <li>點「<b>加到主畫面</b>」或「<b>安裝應用程式</b>」</li>
+            <li>按「<b>新增 / 安裝</b>」即可</li>
+          </ol>
+        </div>
+        <button class="primary-btn" style="width:100%;" onclick="document.getElementById('install-guide').classList.remove('open')">我知道了</button>
+      </div>
+    </div>
+
+    <div id="toast"></div>
+
+    <!-- 底部控制面板 -->
+    <div class="bottom-panel" id="bottom-panel">
+      <div class="tool-row">
+        <button class="pill-btn small line" id="btn-share">💬 用 LINE 分享給同事</button>
+        <button class="pill-btn small" id="btn-install">📲 加到桌面</button>
+      </div>
+      <div class="slider-row">
+        <span>刻度比例</span>
+        <input type="range" id="px-slider" min="15" max="65" step="0.5" value="28" />
+        <span id="px-val">28 px/cm</span>
+      </div>
+      <div class="action-row">
+        <button class="pill-btn" id="btn-switch-cam">🔄 切換鏡頭</button>
+        <button class="shutter-btn" id="btn-shutter" title="拍照定格"></button>
+        <button class="pill-btn" id="btn-open-save">💾 存報告圖</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    // ===== 安裝成 App（離線可用）=====
+    if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
+      navigator.serviceWorker.register('sw.js').catch(() => {});
+    }
+    const isStandalone = window.matchMedia('(display-mode: standalone)').matches || window.navigator.standalone === true;
+    const isIOS = /iPhone|iPad|iPod/i.test(navigator.userAgent);
+    let deferredInstall = null;
+    window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); deferredInstall = e; });
+    if (isStandalone) document.getElementById('btn-install').style.display = 'none';
+
+    document.getElementById('btn-install').addEventListener('click', async () => {
+      if (deferredInstall) {
+        deferredInstall.prompt();
+        await deferredInstall.userChoice;
+        deferredInstall = null;
+        return;
+      }
+      document.getElementById('guide-ios').style.display = isIOS ? 'block' : 'none';
+      document.getElementById('guide-android').style.display = isIOS ? 'none' : 'block';
+      document.getElementById('install-guide').classList.add('open');
+    });
+
+    // ===== LINE 分享給同事 =====
+    document.getElementById('btn-share').addEventListener('click', () => {
+      const url = location.href.split('?')[0].split('#')[0];
+      const text = `📐 傷口測量相機（0–20cm）\n開相機就能量傷口長寬，照片自動壓上日期時間。\n點連結後按「加到桌面」就能像 App 一樣使用：\n${url}`;
+      window.open('https://line.me/R/share?text=' + encodeURIComponent(text), '_blank');
+    });
+
+    function toast(msg) {
+      const t = document.getElementById('toast');
+      t.textContent = msg;
+      t.style.display = 'block';
+      clearTimeout(toast._t);
+      toast._t = setTimeout(() => (t.style.display = 'none'), 1800);
+    }
+
+    // ===== 日期時間 =====
+    const WEEK = ['日', '一', '二', '三', '四', '五', '六'];
+    const pad = n => String(n).padStart(2, '0');
+    function fmtTime(d, withSec = true) {
+      return `${d.getFullYear()}/${pad(d.getMonth() + 1)}/${pad(d.getDate())}（${WEEK[d.getDay()]}）${pad(d.getHours())}:${pad(d.getMinutes())}${withSec ? ':' + pad(d.getSeconds()) : ''}`;
+    }
+    let captureTime = null;      // 定格的拍攝時間
+    let captureLabel = '';
+    function tickClock() {
+      const clock = document.getElementById('clock');
+      const label = document.getElementById('clock-label');
+      if (isFrozen && captureTime) {
+        clock.textContent = fmtTime(captureTime);
+        label.textContent = captureLabel;
+        label.style.color = '#fbbf24';
+      } else {
+        clock.textContent = fmtTime(new Date());
+        label.textContent = '● 即時';
+        label.style.color = '#4ade80';
+      }
+    }
+    setInterval(tickClock, 1000);
+
+    // ===== 相機與量尺 =====
+    const video = document.getElementById('video');
+    const photoCanvas = document.getElementById('photo-canvas');
+    const rulerCanvas = document.getElementById('ruler-canvas');
+    const measureCanvas = document.getElementById('measure-canvas');
+    const pctx = photoCanvas.getContext('2d');
+    const rctx = rulerCanvas.getContext('2d');
+    const mctx = measureCanvas.getContext('2d');
+    const FONT = '"Noto Sans TC","PingFang TC","Microsoft JhengHei",sans-serif';
+
+    function lsGet(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
+    function lsSet(k, v) { try { localStorage.setItem(k, v); } catch (e) {} }
+
+    let pxPerCm = parseFloat(lsGet('wound_px_per_cm')) || 28;
+    let rulerSide = 'right';
+    let isFrozen = false;
+    let facingMode = 'environment';
+    let currentStream = null;
+    let mode = 'none';
+    let calibTargetCm = 2.6;
+    let frozenSource = null;   // 定格畫面（相機快照或相簿照片）
+
+    let pts = {
+      a: { x: 0.30, y: 0.40 }, b: { x: 0.65, y: 0.40 },
+      c: { x: 0.48, y: 0.28 }, d: { x: 0.48, y: 0.54 },
+      c1: { x: 0.35, y: 0.47 }, c2: { x: 0.65, y: 0.47 }
+    };
+    let draggingKey = null;
+
+    const slider = document.getElementById('px-slider');
+    const pxVal = document.getElementById('px-val');
+    slider.value = pxPerCm;
+    pxVal.textContent = `${pxPerCm.toFixed(1)} px/cm`;
+
+    function positionDrawers() {
+      const panelH = document.getElementById('bottom-panel').offsetHeight;
+      document.querySelectorAll('.drawer').forEach(d => (d.style.bottom = panelH + 6 + 'px'));
+    }
+
+    function resizeCanvases() {
+      const w = window.innerWidth, h = window.innerHeight, dpr = window.devicePixelRatio || 1;
+      [photoCanvas, rulerCanvas, measureCanvas].forEach(c => {
+        c.width = Math.round(w * dpr);
+        c.height = Math.round(h * dpr);
+        c.getContext('2d').setTransform(dpr, 0, 0, dpr, 0, 0);
+      });
+      if (isFrozen && frozenSource) drawCoverImage(pctx, frozenSource, w, h);
+      positionDrawers();
+      drawRuler();
+      drawOverlay();
+    }
+
+    function drawCoverImage(ctx, source, w, h) {
+      const sw = source.videoWidth || source.naturalWidth || source.width;
+      const sh = source.videoHeight || source.naturalHeight || source.height;
+      if (!sw || !sh) return;
+      const scale = Math.max(w / sw, h / sh);
+      const dw = sw * scale, dh = sh * scale;
+      ctx.clearRect(0, 0, w, h);
+      ctx.drawImage(source, (w - dw) / 2, (h - dh) / 2, dw, dh);
+    }
+
+    async function startCamera() {
+      try {
+        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) throw new Error('no camera api');
+        if (currentStream) currentStream.getTracks().forEach(t => t.stop());
+        currentStream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: facingMode, width: { ideal: 1920 }, height: { ideal: 1080 } },
+          audio: false
+        });
+        video.srcObject = currentStream;
+        await video.play().catch(() => {});
+        document.getElementById('camera-fallback').style.display = 'none';
+      } catch (err) {
+        if (!isFrozen) document.getElementById('camera-fallback').style.display = 'flex';
+      }
+    }
+
+    function drawRuler() {
+      const w = window.innerWidth, h = window.innerHeight;
+      rctx.clearRect(0, 0, w, h);
+      const panelTop = document.getElementById('bottom-panel').getBoundingClientRect().top || (h - 190);
+      const originY = panelTop - 10;
+      const originX = rulerSide === 'right' ? w - 14 : 14;
+      const dirX = rulerSide === 'right' ? -1 : 1;
+      const topLimit = 100;
+      const rulerHeight = 20 * pxPerCm;
+
+      rctx.fillStyle = 'rgba(15, 23, 42, 0.42)';
+      const bgTop = Math.max(topLimit - 8, originY - rulerHeight - 12);
+      rctx.fillRect(rulerSide === 'right' ? w - 58 : 0, bgTop, 58, originY - bgTop + 4);
+
+      rctx.strokeStyle = '#ffffff';
+      rctx.fillStyle = '#ffffff';
+      rctx.shadowColor = 'rgba(0,0,0,0.85)';
+      rctx.shadowBlur = 3;
+      rctx.font = `bold 12px ${FONT}`;
+      rctx.textBaseline = 'middle';
+      rctx.textAlign = rulerSide === 'right' ? 'right' : 'left';
+
+      for (let mm = 0; mm <= 200; mm++) {
+        const y = originY - (mm / 10) * pxPerCm;
+        if (y < topLimit) break;
+        const isCm = mm % 10 === 0, isHalf = mm % 5 === 0 && !isCm;
+        const tickLen = isCm ? 24 : isHalf ? 16 : 9;
+        rctx.lineWidth = isCm ? 2 : 1;
+        rctx.beginPath();
+        rctx.moveTo(originX, y);
+        rctx.lineTo(originX + dirX * tickLen, y);
+        rctx.stroke();
+        if (isCm) rctx.fillText(mm === 0 ? '0 cm' : `${mm / 10}`, originX + dirX * (tickLen + 5), y);
+      }
+
+      const maxCmX = Math.min(20, Math.floor((w - 36) / pxPerCm));
+      rctx.textAlign = 'center';
+      rctx.textBaseline = 'bottom';
+      for (let mm = 1; mm <= maxCmX * 10; mm++) {
+        const x = originX + dirX * (mm / 10) * pxPerCm;
+        if (x < 16 || x > w - 16) break;
+        const isCm = mm % 10 === 0, isHalf = mm % 5 === 0 && !isCm;
+        const tickLen = isCm ? 20 : isHalf ? 13 : 8;
+        rctx.lineWidth = isCm ? 2 : 1;
+        rctx.beginPath();
+        rctx.moveTo(x, originY);
+        rctx.lineTo(x, originY - tickLen);
+        rctx.stroke();
+        if (isCm && mm > 10) rctx.fillText(`${mm / 10}`, x, originY - tickLen - 3);
+      }
+      rctx.shadowBlur = 0;
+    }
+
+    function distCm(p1, p2) {
+      const w = window.innerWidth, h = window.innerHeight;
+      return Math.hypot((p2.x - p1.x) * w, (p2.y - p1.y) * h) / pxPerCm;
+    }
+
+    function drawHandle(x, y, color, label) {
+      mctx.beginPath();
+      mctx.arc(x, y, 16, 0, Math.PI * 2);
+      mctx.fillStyle = color;
+      mctx.fill();
+      mctx.lineWidth = 2.5;
+      mctx.strokeStyle = '#0f172a';
+      mctx.stroke();
+      mctx.fillStyle = '#0f172a';
+      mctx.font = `bold 12px ${FONT}`;
+      mctx.textAlign = 'center';
+      mctx.textBaseline = 'middle';
+      mctx.fillText(label, x, y);
+    }
+
+    function drawOverlay() {
+      const w = window.innerWidth, h = window.innerHeight;
+      mctx.clearRect(0, 0, w, h);
+      if (mode === 'measure') {
+        const P = k => [pts[k].x * w, pts[k].y * h];
+        const [ax, ay] = P('a'), [bx, by] = P('b'), [cx, cy] = P('c'), [dx, dy] = P('d');
+        mctx.lineWidth = 3;
+        mctx.strokeStyle = '#facc15';
+        mctx.beginPath(); mctx.moveTo(ax, ay); mctx.lineTo(bx, by); mctx.stroke();
+        mctx.strokeStyle = '#22d3ee';
+        mctx.beginPath(); mctx.moveTo(cx, cy); mctx.lineTo(dx, dy); mctx.stroke();
+        drawHandle(ax, ay, '#facc15', 'A');
+        drawHandle(bx, by, '#facc15', 'B');
+        drawHandle(cx, cy, '#22d3ee', 'C');
+        drawHandle(dx, dy, '#22d3ee', 'D');
+        const len = distCm(pts.a, pts.b), wid = distCm(pts.c, pts.d);
+        document.getElementById('measure-text').innerHTML =
+          `長 <strong>${len.toFixed(1)}</strong> × 寬 <strong>${wid.toFixed(1)}</strong> cm（約 <strong>${(len * wid).toFixed(1)}</strong> cm²）`;
+      } else if (mode === 'calib') {
+        const x1 = pts.c1.x * w, y1 = pts.c1.y * h, x2 = pts.c2.x * w, y2 = pts.c2.y * h;
+        mctx.strokeStyle = '#fb923c';
+        mctx.lineWidth = 4;
+        mctx.setLineDash([6, 4]);
+        mctx.beginPath(); mctx.moveTo(x1, y1); mctx.lineTo(x2, y2); mctx.stroke();
+        mctx.setLineDash([]);
+        drawHandle(x1, y1, '#fb923c', '1');
+        drawHandle(x2, y2, '#fb923c', '2');
+        document.getElementById('measure-text').innerHTML = `校正中：參考物 <strong>${calibTargetCm}</strong> cm`;
+      }
+    }
+
+    measureCanvas.addEventListener('pointerdown', e => {
+      if (mode === 'none') return;
+      const w = window.innerWidth, h = window.innerHeight;
+      const keys = mode === 'measure' ? ['a', 'b', 'c', 'd'] : ['c1', 'c2'];
+      let minDist = 40;
+      keys.forEach(k => {
+        const d = Math.hypot(pts[k].x * w - e.clientX, pts[k].y * h - e.clientY);
+        if (d < minDist) { minDist = d; draggingKey = k; }
+      });
+    });
+    window.addEventListener('pointermove', e => {
+      if (!draggingKey) return;
+      pts[draggingKey].x = Math.min(0.96, Math.max(0.04, e.clientX / window.innerWidth));
+      pts[draggingKey].y = Math.min(0.85, Math.max(0.08, e.clientY / window.innerHeight));
+      drawOverlay();
+    });
+    window.addEventListener('pointerup', () => (draggingKey = null));
+    window.addEventListener('pointercancel', () => (draggingKey = null));
+
+    slider.addEventListener('input', e => {
+      pxPerCm = parseFloat(e.target.value);
+      pxVal.textContent = `${pxPerCm.toFixed(1)} px/cm`;
+      lsSet('wound_px_per_cm', pxPerCm);
+      drawRuler();
+      drawOverlay();
+    });
+
+    document.getElementById('btn-side').addEventListener('click', function () {
+      rulerSide = rulerSide === 'right' ? 'left' : 'right';
+      this.textContent = rulerSide === 'right' ? '↔️ 尺在右' : '↔️ 尺在左';
+      drawRuler();
+    });
+
+    function resetMeasureText() {
+      document.getElementById('measure-text').textContent = '點「長寬測量」可拖曳標記點';
+    }
+
+    function toggleDrawer(name, forceState) {
+      const calib = document.getElementById('calib-drawer');
+      const save = document.getElementById('save-drawer');
+      if (name === 'calib') {
+        const next = forceState !== undefined ? forceState : !calib.classList.contains('open');
+        calib.classList.toggle('open', next);
+        save.classList.remove('open');
+        mode = next ? 'calib' : 'none';
+        if (!next) resetMeasureText();
+      } else {
+        const next = forceState !== undefined ? forceState : !save.classList.contains('open');
+        save.classList.toggle('open', next);
+        calib.classList.remove('open');
+        if (next && mode === 'calib') { mode = 'none'; resetMeasureText(); }
+      }
+      document.getElementById('btn-calib').classList.toggle('active', mode === 'calib');
+      document.getElementById('btn-measure').classList.toggle('active', mode === 'measure');
+      positionDrawers();
+      drawOverlay();
+    }
+
+    document.getElementById('btn-calib').addEventListener('click', () => toggleDrawer('calib'));
+    document.getElementById('btn-open-save').addEventListener('click', () => toggleDrawer('save'));
+    document.getElementById('btn-measure').addEventListener('click', function () {
+      document.getElementById('calib-drawer').classList.remove('open');
+      mode = mode === 'measure' ? 'none' : 'measure';
+      this.classList.toggle('active', mode === 'measure');
+      document.getElementById('btn-calib').classList.remove('active');
+      if (mode === 'none') resetMeasureText();
+      drawOverlay();
+    });
+
+    document.querySelectorAll('.preset-btn').forEach(btn => {
+      btn.addEventListener('click', function () {
+        document.querySelectorAll('.preset-btn').forEach(b => b.classList.remove('selected'));
+        this.classList.add('selected');
+        calibTargetCm = parseFloat(this.dataset.cm);
+        drawOverlay();
+      });
+    });
+
+    document.getElementById('btn-apply-calib').addEventListener('click', () => {
+      const w = window.innerWidth, h = window.innerHeight;
+      const pxDist = Math.hypot((pts.c2.x - pts.c1.x) * w, (pts.c2.y - pts.c1.y) * h);
+      if (pxDist > 10) {
+        pxPerCm = Math.min(65, Math.max(15, pxDist / calibTargetCm));
+        slider.value = pxPerCm;
+        pxVal.textContent = `${pxPerCm.toFixed(1)} px/cm`;
+        lsSet('wound_px_per_cm', pxPerCm);
+        drawRuler();
+        toast(`✅ 已校正：${pxPerCm.toFixed(1)} px/cm`);
+      }
+      toggleDrawer('calib', false);
+    });
+
+    // ===== 拍照定格 / 重拍 =====
+    const shutterBtn = document.getElementById('btn-shutter');
+    function freeze(source, time, label, btnText) {
+      frozenSource = source;
+      captureTime = time;
+      captureLabel = label;
+      isFrozen = true;
+      photoCanvas.style.display = 'block';
+      drawCoverImage(pctx, source, window.innerWidth, window.innerHeight);
+      shutterBtn.classList.add('retake');
+      shutterBtn.textContent = btnText;
+      document.getElementById('camera-fallback').style.display = 'none';
+      tickClock();
+    }
+    function unfreeze() {
+      isFrozen = false;
+      frozenSource = null;
+      captureTime = null;
+      photoCanvas.style.display = 'none';
+      shutterBtn.classList.remove('retake');
+      shutterBtn.textContent = '';
+      tickClock();
+      if (!currentStream) startCamera();
+    }
+
+    shutterBtn.addEventListener('click', () => {
+      if (isFrozen) return unfreeze();
+      if (!video.videoWidth) { toast('鏡頭尚未開啟'); return; }
+      // 存一份原始解析度快照，轉向/縮放都不會失真
+      const snap = document.createElement('canvas');
+      snap.width = video.videoWidth;
+      snap.height = video.videoHeight;
+      snap.getContext('2d').drawImage(video, 0, 0);
+      freeze(snap, new Date(), '📸 拍攝時間', '重拍');
+    });
+
+    function handleFileUpload(e) {
+      const file = e.target.files[0];
+      if (!file) return;
+      const img = new Image();
+      img.onload = () => {
+        const fromCamera = e.target.hasAttribute('capture');
+        const t = fromCamera ? new Date() : new Date(file.lastModified || Date.now());
+        freeze(img, t, fromCamera ? '📸 拍攝時間' : '🖼️ 照片檔案時間', '回相機');
+      };
+      img.src = URL.createObjectURL(file);
+      e.target.value = '';
+    }
+    document.querySelectorAll('.photo-input').forEach(inp => inp.addEventListener('change', handleFileUpload));
+
+    document.getElementById('btn-switch-cam').addEventListener('click', () => {
+      facingMode = facingMode === 'environment' ? 'user' : 'environment';
+      if (isFrozen) { isFrozen = false; frozenSource = null; captureTime = null; photoCanvas.style.display = 'none'; shutterBtn.classList.remove('retake'); shutterBtn.textContent = ''; }
+      startCamera();
+    });
+
+    document.querySelectorAll('.tag-chip').forEach(chip => {
+      chip.addEventListener('click', function () {
+        const input = document.getElementById('clinical-note');
+        input.value = input.value ? `${input.value}、${this.dataset.tag}` : this.dataset.tag;
+      });
+    });
+
+    // ===== 合成報告圖（含日期時間浮水印）=====
+    function wrapLines(ctx, text, maxW) {
+      const lines = [];
+      let line = '';
+      for (const ch of text) {
+        if (ctx.measureText(line + ch).width > maxW && line) { lines.push(line); line = ch; }
+        else line += ch;
+      }
+      if (line) lines.push(line);
+      return lines;
+    }
+
+    document.getElementById('btn-download-img').addEventListener('click', () => {
+      const w = window.innerWidth, h = window.innerHeight, dpr = window.devicePixelRatio || 1;
+      // 存圖前先關抽屜（不影響畫布）
+      const out = document.createElement('canvas');
+      out.width = Math.round(w * dpr);
+      out.height = Math.round(h * dpr);
+      const octx = out.getContext('2d');
+
+      if (isFrozen) octx.drawImage(photoCanvas, 0, 0);
+      else { octx.setTransform(dpr, 0, 0, dpr, 0, 0); drawCoverImage(octx, video, w, h); octx.setTransform(1, 0, 0, 1, 0, 0); }
+      octx.drawImage(rulerCanvas, 0, 0);
+      octx.drawImage(measureCanvas, 0, 0);
+      octx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+      const t = isFrozen && captureTime ? captureTime : new Date();
+      const timeLabel = isFrozen && captureLabel.includes('檔案') ? '照片時間' : '拍攝時間';
+      const note = document.getElementById('clinical-note').value.trim();
+      const len = distCm(pts.a, pts.b).toFixed(1);
+      const wid = distCm(pts.c, pts.d).toFixed(1);
+      const area = (parseFloat(len) * parseFloat(wid)).toFixed(1);
+
+      // 左上角大字日期時間戳記
+      octx.textBaseline = 'top';
+      octx.textAlign = 'left';
+      octx.font = `bold 20px ${FONT}`;
+      const stamp = fmtTime(t, false);
+      const sw = octx.measureText(stamp).width;
+      octx.fillStyle = 'rgba(15,23,42,0.72)';
+      octx.fillRect(12, 14, sw + 20, 34);
+      octx.fillStyle = '#fde047';
+      octx.fillText(stamp, 22, 20);
+
+      // 底部資訊卡
+      octx.textBaseline = 'alphabetic';
+      octx.font = `13px ${FONT}`;
+      const noteLines = note ? wrapLines(octx, `臨床備註：${note}`, w - 48) : [];
+      const cardH = 64 + noteLines.length * 19;
+      const cardY = h - cardH - 14;
+      octx.fillStyle = 'rgba(15, 23, 42, 0.86)';
+      octx.fillRect(12, cardY, w - 24, cardH);
+      octx.fillStyle = '#5eead4';
+      octx.font = `bold 14px ${FONT}`;
+      octx.fillText(`${timeLabel}：${fmtTime(t)}`, 22, cardY + 24);
+      octx.fillStyle = '#ffffff';
+      octx.font = `bold 15px ${FONT}`;
+      octx.fillText(mode === 'measure' ? `測量尺寸：${len} × ${wid} cm（約 ${area} cm²）` : '刻度參考模式（0–20 cm）', 22, cardY + 48);
+      octx.fillStyle = '#fde047';
+      octx.font = `13px ${FONT}`;
+      noteLines.forEach((ln, i) => octx.fillText(ln, 22, cardY + 70 + i * 19));
+
+      const fname = `傷口測量_${t.getFullYear()}${pad(t.getMonth() + 1)}${pad(t.getDate())}_${pad(t.getHours())}${pad(t.getMinutes())}.png`;
+      out.toBlob(async blob => {
+        const file = new File([blob], fname, { type: 'image/png' });
+        if (navigator.canShare && navigator.canShare({ files: [file] })) {
+          try { await navigator.share({ files: [file], title: '傷口測量報告圖' }); toggleDrawer('save', false); return; }
+          catch (err) { if (err.name === 'AbortError') return; }
+        }
+        const link = document.createElement('a');
+        link.download = fname;
+        link.href = URL.createObjectURL(blob);
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        toast('✅ 報告圖已下載');
+        toggleDrawer('save', false);
+      }, 'image/png');
+    });
+
+    window.addEventListener('resize', resizeCanvases);
+    window.addEventListener('orientationchange', () => setTimeout(resizeCanvases, 300));
+    tickClock();
+    resizeCanvases();
+    startCamera();
+  </script>
+</body>
+</html>
